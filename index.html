@@ -533,15 +533,26 @@
   table.standings th, table.standings td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #efeff3; }
   table.standings th:first-child, table.standings td:first-child { text-align: left; }
   table.standings th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
+  /* playoff clinch markers (icon sits in a fixed slot to the LEFT of the team name) */
+  .clinch-slot { display: inline-block; width: 20px; text-align: center; margin-right: 4px; }
+  .clinch-icon { vertical-align: -2px; }
+  .elim-x { display: inline-block; color: #111; font-weight: 900; font-size: 15px; line-height: 1; }
+  table.standings tr.playoff-cut td { border-bottom: 2px solid var(--wnba-orange); }
+  .standings-legend { font-size: 11px; color: var(--muted); margin: 10px 2px 2px; display: flex; flex-wrap: wrap; gap: 5px 16px; align-items: center; }
+  .standings-legend > span { display: inline-flex; align-items: center; gap: 4px; }
+  /* black ribbon label above each standings table */
   .conf-name {
     margin: 22px 0 8px;
-    padding-top: 14px;
-    border-top: 2px solid #d0d0d6;
-    font-weight: 700;
-    font-size: 14px;
-    color: var(--text);
+    background: #111;
+    color: #fff;
+    font-weight: 800;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    padding: 8px 12px;
+    border-radius: 6px;
   }
-  .conf-name:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+  .conf-name:first-child { margin-top: 0; }
 
   ul.news { list-style: none; padding: 0; margin: 0; }
   ul.news li { padding: 8px 0; border-bottom: 1px solid #efeff3; font-size: 14px; line-height: 1.4; }
@@ -802,7 +813,7 @@
       <a class="ref-analysis-btn" href="ref-analysis.html">🦓 Ref Analysis</a>
     </div>
     <div class="copyright">© 2026 <a href="https://mail.google.com/mail/?view=cm&fs=1&to=michael@mcohnphoto.com" target="_blank" rel="noopener"><strong>Michael Cohn</strong></a>, All Rights Reserved.</div>
-    <div class="version">Version 5</div>
+    <div class="version">Version 6</div>
   </div>
 
   <div class="board-top board-col" id="boardTop"></div>
@@ -1876,6 +1887,51 @@ async function renderTodayGames() {
   applyCardViewPreferences();
 }
 
+// WNBA 2026 regular season: 44 games per team (used to derive games remaining).
+const SEASON_GAMES = 44;
+const statNum = (e, name) => { const s = e.stats.find(x => x.name === name); return s ? (parseInt(s.value, 10) || 0) : 0; };
+const clincherCode = (e) => { const s = e.stats.find(x => x.name === 'clincher'); return s ? String(s.displayValue || '').toLowerCase().trim() : ''; };
+
+// A small basketball icon (fill = status color, dark seams).
+function basketball(color) {
+  return `<svg class="clinch-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" fill="${color}"/>
+    <g fill="none" stroke="rgba(0,0,0,0.5)" stroke-width="1.3">
+      <path d="M3 12h18"/><path d="M12 3v18"/>
+      <path d="M5.4 5.4C8.2 8.5 8.2 15.5 5.4 18.6"/><path d="M18.6 5.4C15.8 8.5 15.8 15.5 18.6 18.6"/>
+      <circle cx="12" cy="12" r="9"/>
+    </g></svg>`;
+}
+const CLINCH_ORANGE = '#E9812E', CLINCH_GREEN = '#1E9E4A';
+const CLINCH_ICON = {
+  green:      `<span title="Clinched this seed — can't be caught or passed">${basketball(CLINCH_GREEN)}</span>`,
+  clinched:   `<span title="Clinched a playoff berth (top 8)">${basketball(CLINCH_ORANGE)}</span>`,
+  eliminated: `<span class="elim-x" title="Eliminated from playoff contention">✕</span>`,
+};
+
+// Per-team playoff status computed from the OVERALL (best→worst) ordering.
+// 'eliminated' (ESPN says out) | 'green' (locked into an unmovable top-8 seed)
+// | 'clinched' (ESPN says berth clinched) | ''.
+function playoffStatusMap(overall) {
+  const info = overall.map(e => {
+    const W = statNum(e, 'wins'), L = statNum(e, 'losses');
+    return { abbr: e.team.abbreviation, W, max: W + Math.max(0, SEASON_GAMES - W - L), code: clincherCode(e) };
+  });
+  const map = {};
+  info.forEach((t, i) => {
+    if (t.code === 'e') { map[t.abbr] = 'eliminated'; return; }
+    const clinched = !!t.code; // any non-'e' clincher code means a berth is clinched
+    let locked = false;
+    if (i < 8) {
+      const maxBelow = info.slice(i + 1).reduce((m, x) => Math.max(m, x.max), -1);   // best anyone below can reach
+      const minAbove = info.slice(0, i).reduce((m, x) => Math.min(m, x.W), Infinity); // worst anyone above will finish
+      locked = (maxBelow < t.W) && (t.max < minAbove); // nobody below can catch me; I can't catch anyone above
+    }
+    map[t.abbr] = (locked && i < 8) ? 'green' : (clinched ? 'clinched' : '');
+  });
+  return map;
+}
+
 async function renderStandings() {
   const el = document.getElementById('standingsBody');
   try {
@@ -1893,13 +1949,17 @@ async function renderStandings() {
       if (bpct !== apct) return bpct - apct;
       return bw - aw;
     });
-    const renderRows = (entries) => entries.map(e => {
+
+    let status = {}; // abbr -> clinch status; filled once the overall order is known
+    const renderRows = (entries, cut) => entries.map((e, idx) => {
       const cfg = teamCfg(e.team.abbreviation);
       const linkCls = cfg.bold ? 'team-link team-bold' : 'team-link';
       const cityHtml = `<a class="${linkCls}" style="color:${cfg.color}" href="${cfg.url || '#'}" target="_blank" rel="noopener">${cfg.city}</a>`;
       const get = name => e.stats.find(s => s.name === name)?.displayValue ?? '';
-      return `<tr>
-        <td>${cityHtml}</td>
+      const icon = CLINCH_ICON[status[e.team.abbreviation] || ''] || '';
+      const cutCls = (cut && idx === 7) ? ' class="playoff-cut"' : '';
+      return `<tr${cutCls}>
+        <td><span class="clinch-slot">${icon}</span>${cityHtml}</td>
         <td>${get('wins')}</td>
         <td>${get('losses')}</td>
         <td>${get('winPercent')}</td>
@@ -1907,24 +1967,31 @@ async function renderStandings() {
         <td>${get('streak')}</td>
       </tr>`;
     }).join('');
-    const renderTable = (name, entries) => `
+    const renderTable = (name, entries, cut) => `
       <div class="conf-name">${name}</div>
       <table class="standings">
         <thead><tr>
           <th>Team</th><th>W</th><th>L</th><th>PCT</th><th>GB</th><th>STK</th>
         </tr></thead>
-        <tbody>${renderRows(entries)}</tbody>
+        <tbody>${renderRows(entries, cut)}</tbody>
       </table>`;
 
     // Overall WNBA standings — flatten every team across conferences and sort by win pct.
     const allEntries = [];
     groups.forEach(g => (g.standings?.entries || []).forEach(e => allEntries.push(e)));
     const overall = sortEntries(allEntries);
+    status = playoffStatusMap(overall);
 
-    let html = renderTable('Overall WNBA', overall);
+    let html = renderTable('Overall WNBA', overall, true); // top-8 cut line on the combined table
     groups.forEach(g => {
-      html += renderTable(g.name, sortEntries(g.standings?.entries || []));
+      html += renderTable(g.name, sortEntries(g.standings?.entries || []), false);
     });
+    html += `<div class="standings-legend">
+      <span>${basketball(CLINCH_ORANGE)} Clinched playoff berth</span>
+      <span>${basketball(CLINCH_GREEN)} Clinched seed</span>
+      <span><span class="elim-x">✕</span> Eliminated</span>
+      <span style="opacity:.75">Orange line = top-8 playoff cut</span>
+    </div>`;
     el.innerHTML = html;
   } catch (e) {
     el.innerHTML = `<div class="err">Couldn't load standings: ${e.message}</div>`;
